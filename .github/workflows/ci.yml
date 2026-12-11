@@ -12,7 +12,7 @@ jobs:
 
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [peak-ubuntu-24.04-4, windows-latest]
         node-version: [18.x]
 
     runs-on: ${{ matrix.os }}
