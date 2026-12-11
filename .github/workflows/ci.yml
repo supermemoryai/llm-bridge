@@ -46,7 +46,7 @@ jobs:
         run: pnpm test
 
   publish:
-    runs-on: peak-ubuntu-24.04-4
+    runs-on: ubuntu-latest
     needs: ["test"]
     if: "!contains(github.event.head_commit.message, 'skip-release') && !contains(github.event.head_commit.message, 'skip-ci') && github.event_name != 'pull_request'"
     permissions:
