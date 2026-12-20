@@ -639,7 +639,7 @@ describe("Tool Calling", () => {
         max_tokens: 1024,
       }
       const anthropicBody = fromUniversal("anthropic", anthropicUniversal as any)
-      expect(anthropicBody.tool_choice).toEqual({ type: "required" })
+      expect(anthropicBody.tool_choice).toEqual({ type: "any" })
 
       // Convert to Google - should map required to ANY mode
       const googleUniversal = {

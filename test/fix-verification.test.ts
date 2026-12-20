@@ -845,7 +845,7 @@ describe("Cross-provider tool calling round-trips", () => {
 
     // messages[0] = user ("Search for cats")
     // messages[1] = assistant (with tool_use blocks reconstructed from tool_calls)
-    // messages[2] = tool (with tool_result)
+    // messages[2] = user (with tool_result)
     expect(anthropicResult.messages[0].role).toBe("user")
 
     const assistantMsg = anthropicResult.messages[1]
@@ -858,7 +858,7 @@ describe("Cross-provider tool calling round-trips", () => {
 
     // Verify tool result
     const toolMsg = anthropicResult.messages[2]
-    expect(toolMsg.role).toBe("tool")
+    expect(toolMsg.role).toBe("user")
     const toolResultBlock = toolMsg.content[0]
     expect(toolResultBlock.type).toBe("tool_result")
     expect(toolResultBlock.tool_use_id).toBe("call_123")
