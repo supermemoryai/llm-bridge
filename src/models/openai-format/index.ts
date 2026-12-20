@@ -9,6 +9,35 @@ import {
 } from "../../types/universal"
 import { OpenAIBody } from "../../types/providers"
 import { generateId } from "../../helpers/utils"
+import {
+  getUniversalStopSequences,
+  normalizeStopSequences,
+  toUniversalToolChoice,
+  universalToolChoiceToOpenAI,
+} from "../translation-utils"
+
+function formatOpenAIToolResultContent(result: unknown): string {
+  if (typeof result === "string") {
+    return result
+  }
+  if (
+    Array.isArray(result) &&
+    result.length > 0 &&
+    result.every(
+      (item) =>
+        item &&
+        typeof item === "object" &&
+        item.type === "text" &&
+        typeof item.text === "string",
+    )
+  ) {
+    return result.map((item) => item.text).join("\n")
+  }
+  if (result === undefined || result === null) {
+    return ""
+  }
+  return JSON.stringify(result)
+}
 
 function extractSystemFromOpenAIMessages(
   messages: OpenAI.Chat.ChatCompletionMessageParam[],
@@ -238,8 +267,9 @@ export function openaiToUniversal(body: OpenAIBody): UniversalBody<"openai"> {
       ? { type: "json_object" as const }
       : undefined,
     system: systemPrompt,
+    stop_sequences: normalizeStopSequences(body.stop),
     temperature: body.temperature ?? undefined,
-    tool_choice: body.tool_choice as any,
+    tool_choice: toUniversalToolChoice(body.tool_choice),
     tools: tools.length > 0 ? tools : undefined,
     top_p: body.top_p ?? undefined,
   }
@@ -303,13 +333,52 @@ export function universalToOpenAI(
 
   // Convert universal messages back to OpenAI format
   for (const msg of universal.messages) {
-    const openaiMessage: OpenAI.Chat.ChatCompletionMessageParam = {
-      role: msg.role as any,
+    let effectiveRole: UniversalRole = msg.role
+    let effectiveContent: UniversalContent[] = msg.content
+
+    const toolResultBlocks = msg.content.filter(
+      (c) => c.type === "tool_result" && c.tool_result,
+    )
+    if ((msg.role === "user" || msg.role === "tool") && toolResultBlocks.length > 0) {
+      for (const trContent of toolResultBlocks) {
+        const tr = trContent.tool_result!
+        const toolMessage: OpenAI.Chat.ChatCompletionToolMessageParam & { name?: string } = {
+          content: formatOpenAIToolResultContent(tr.result),
+          role: "tool",
+          tool_call_id: tr.tool_call_id || msg.metadata?.tool_call_id || "",
+        }
+        const toolName =
+          tr.name || (typeof msg.metadata?.name === "string" ? msg.metadata.name : undefined)
+        if (toolName) {
+          toolMessage.name = toolName
+        }
+        messages.push(toolMessage)
+      }
+
+      const remainingContent = msg.content.filter(
+        (c) =>
+          c.type !== "tool_result" &&
+          c.type !== "thinking" &&
+          c.type !== "redacted_thinking" &&
+          c.type !== "tool_call",
+      )
+      if (remainingContent.length === 0) {
+        continue
+      }
+      effectiveRole = "user"
+      effectiveContent = remainingContent
     }
 
-    // Filter out thinking/redacted_thinking content (OpenAI Chat Completions doesn't support thinking blocks)
-    const filteredContent = msg.content.filter(
-      (c) => c.type !== "thinking" && c.type !== "redacted_thinking"
+    const openaiMessage: OpenAI.Chat.ChatCompletionMessageParam = {
+      role: effectiveRole as any,
+    }
+
+    // Filter out thinking/redacted_thinking and tool_call content (OpenAI carries tool calls via message.tool_calls)
+    const filteredContent = effectiveContent.filter(
+      (c) =>
+        c.type !== "thinking" &&
+        c.type !== "redacted_thinking" &&
+        c.type !== "tool_call",
     )
 
     // 🎯 CONTENT BACKFILL: Use original content structure when available
@@ -453,6 +522,7 @@ export function universalToOpenAI(
   }
 
   // 🎯 MAIN BODY RECONSTRUCTION
+  const stopSequences = getUniversalStopSequences(universal)
   const result: OpenAIBody = {
     frequency_penalty: universal.frequency_penalty,
     max_tokens: universal.max_tokens,
@@ -460,9 +530,10 @@ export function universalToOpenAI(
     model: universal.model,
     presence_penalty: universal.presence_penalty,
     seed: universal.seed,
+    ...(stopSequences ? { stop: stopSequences } : {}),
     stream: universal.stream,
     temperature: universal.temperature,
-    tool_choice: universal.tool_choice as any,
+    tool_choice: universalToolChoiceToOpenAI(universal.tool_choice),
     top_p: universal.top_p,
   }
 

@@ -7,6 +7,12 @@ import {
   UniversalRole,
   UniversalTool,
 } from "../../types/universal"
+import {
+  getUniversalStopSequences,
+  normalizeStopSequences,
+  toUniversalToolChoice,
+  universalToolChoiceToGoogle,
+} from "../translation-utils"
 
 // Gemini only supports a subset of JSON Schema. Strip fields it rejects.
 const UNSUPPORTED_SCHEMA_KEYS = new Set([
@@ -245,13 +251,13 @@ export function googleToUniversal(body: GeminiBody): UniversalBody<"google"> {
       ...(body.safetySettings ? { safety_settings: body.safetySettings } : {}),
       ...(builtinTools && builtinTools.length > 0 ? { builtin_tools: builtinTools } : {}),
     },
+    stop_sequences: normalizeStopSequences(body.generationConfig?.stopSequences),
     stream: false,
     structured_output,
     system: systemPrompt, // Streaming is handled differently in Google
     temperature: body.generationConfig?.temperature,
     thinking,
-    tool_choice:
-      body.toolConfig?.functionCallingConfig?.mode?.toLowerCase() as any,
+    tool_choice: toUniversalToolChoice(body.toolConfig?.functionCallingConfig),
     tools: tools.length > 0 ? tools : undefined,
     top_p: body.generationConfig?.topP,
   }
@@ -288,13 +294,16 @@ export function universalToGoogle(
   const developerMessages = universal.messages.filter(msg => msg.role === "developer")
   const regularMessages = universal.messages.filter(msg => msg.role !== "system" && msg.role !== "developer")
 
-  // Build tool_call_id -> name lookup (Anthropic tool_results lack the name)
+  // Build tool_call_id -> name lookup (Anthropic tool_results lack the name; OpenAI stores tool_calls at message level)
   const toolNameMap = new Map<string, string>()
   for (const msg of regularMessages) {
     for (const c of msg.content) {
       if (c.type === "tool_call" && c.tool_call) {
         toolNameMap.set(c.tool_call.id, c.tool_call.name)
       }
+    }
+    for (const tc of msg.tool_calls || []) {
+      toolNameMap.set(tc.id, tc.name)
     }
   }
 
@@ -407,7 +416,7 @@ export function universalToGoogle(
       // Fallback
       return { text: JSON.stringify(content) }
     }) as any,
-    role: msg.role === "assistant" ? "model" : msg.role,
+    role: msg.role === "assistant" ? "model" : msg.role === "tool" ? "user" : msg.role,
   }))
 
   // Append message-level tool_calls as functionCall parts (cross-provider: OpenAI stores them at message level)
@@ -430,8 +439,25 @@ export function universalToGoogle(
     }
   }
 
+  // Coalesce consecutive tool responses into a single user turn with multiple functionResponse parts
+  const coalescedContents: typeof contents = []
+  for (let i = 0; i < regularMessages.length; i++) {
+    const entry = contents[i]
+    if (
+      regularMessages[i]?.role === "tool" &&
+      i > 0 &&
+      regularMessages[i - 1]?.role === "tool" &&
+      coalescedContents.length > 0
+    ) {
+      const prev = coalescedContents[coalescedContents.length - 1]
+      prev.parts = [...(prev.parts || []), ...(entry.parts || [])]
+    } else {
+      coalescedContents.push(entry)
+    }
+  }
+
   const result: GeminiBody = {
-    contents: contents as any,
+    contents: coalescedContents as any,
   }
 
   // Add system instruction if present
@@ -477,13 +503,16 @@ export function universalToGoogle(
   }
 
   // Add generation config
+  const stopSequences = getUniversalStopSequences(universal)
   if (
     universal.temperature !== undefined ||
     universal.max_tokens !== undefined ||
-    universal.top_p !== undefined
+    universal.top_p !== undefined ||
+    stopSequences !== undefined
   ) {
     result.generationConfig = {
       maxOutputTokens: universal.max_tokens,
+      ...(stopSequences ? { stopSequences } : {}),
       temperature: universal.temperature,
       topP: universal.top_p,
     }
@@ -506,19 +535,11 @@ export function universalToGoogle(
         }),
       },
     ]
+  }
 
-    // Add tool config
-    if (universal.tool_choice) {
-      result.toolConfig = {
-        functionCallingConfig: {
-          mode: (universal.tool_choice === "auto"
-            ? "AUTO"
-            : universal.tool_choice === "required"
-            ? "ANY"
-            : "NONE") as any,
-        },
-      }
-    }
+  // Add tool config
+  if (universal.tool_choice !== undefined) {
+    result.toolConfig = universalToolChoiceToGoogle(universal.tool_choice)
   }
 
   // Pass through built-in tools

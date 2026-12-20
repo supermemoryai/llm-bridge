@@ -215,6 +215,7 @@ export type UniversalBody<TProvider extends ProviderType = ProviderType> = {
   // Tools - universal format
   tools?: UniversalTool[]
   tool_choice?: "auto" | "required" | "none" | { name: string }
+  stop_sequences?: string[]
 
   // Provider-specific parameters preserved
   provider_params?: {

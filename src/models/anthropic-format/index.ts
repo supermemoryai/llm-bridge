@@ -9,6 +9,12 @@ import {
 } from "../../types/universal"
 import { AnthropicBody } from "../../types/providers"
 import { generateId } from "../../helpers/utils"
+import {
+  getUniversalStopSequences,
+  normalizeStopSequences,
+  toUniversalToolChoice,
+  universalToolChoiceToAnthropic,
+} from "../translation-utils"
 
 function parseAnthropicContent(
   content: Anthropic.MessageParam["content"],
@@ -218,6 +224,7 @@ export function anthropicToUniversal(
       anthropic_version: (body as any).anthropic_version,
       stop_sequences: body.stop_sequences,
     },
+    stop_sequences: normalizeStopSequences(body.stop_sequences),
     stream: body.stream,
     system: systemPrompt,
     temperature: body.temperature,
@@ -227,12 +234,9 @@ export function anthropicToUniversal(
           budget_tokens: (body as any).thinking.budget_tokens,
         }
       : undefined,
-    tool_choice:
-      typeof body.tool_choice === "string"
-        ? (body.tool_choice as any)
-        : typeof body.tool_choice === "object" && body.tool_choice !== null && "name" in body.tool_choice
-        ? { name: (body.tool_choice as any).name }
-        : undefined,
+    tool_choice: toUniversalToolChoice(body.tool_choice, {
+      preserveLegacyAnyString: true,
+    }),
     tools: tools.length > 0 ? tools : undefined,
     top_p: body.top_p,
   }
@@ -269,7 +273,7 @@ export function universalToAnthropic(
   const regularMessages = universal.messages.filter(m => m.role !== "developer")
 
   // Convert universal messages back to Anthropic format
-  const messages: Anthropic.MessageParam[] = regularMessages.map((msg) => {
+  const mappedMessages = regularMessages.map((msg) => {
     const anthropicMessage: Anthropic.MessageParam = {
       content: msg.content.map((content) => {
         if (content._original?.provider === "anthropic") {
@@ -348,7 +352,7 @@ export function universalToAnthropic(
           type: "text",
         }
       }),
-      role: msg.role as "user" | "assistant",
+      role: (msg.role === "tool" ? "user" : msg.role) as "user" | "assistant",
     }
 
     // Reconstruct tool_use blocks from message-level tool_calls (cross-provider translation)
@@ -366,8 +370,31 @@ export function universalToAnthropic(
       ] as any
     }
 
-    return anthropicMessage
+    return { message: anthropicMessage, sourceRole: msg.role }
   })
+
+  // Coalesce consecutive tool messages into a single user message with tool_result blocks
+  const messages: Anthropic.MessageParam[] = []
+  for (let i = 0; i < mappedMessages.length; i++) {
+    const { message, sourceRole } = mappedMessages[i]
+    if (
+      sourceRole === "tool" &&
+      i > 0 &&
+      mappedMessages[i - 1]?.sourceRole === "tool" &&
+      messages.length > 0
+    ) {
+      const prev = messages[messages.length - 1]
+      const prevBlocks = Array.isArray(prev.content)
+        ? prev.content
+        : [{ type: "text" as const, text: prev.content }]
+      const nextBlocks = Array.isArray(message.content)
+        ? message.content
+        : [{ type: "text" as const, text: message.content }]
+      prev.content = [...prevBlocks, ...nextBlocks] as any
+    } else {
+      messages.push(message)
+    }
+  }
 
   const result: AnthropicBody = {
     max_tokens: universal.max_tokens ?? 1024,
@@ -441,17 +468,14 @@ export function universalToAnthropic(
   }
 
   // Add tool choice
-  if (universal.tool_choice) {
-    if (typeof universal.tool_choice === "string") {
-      result.tool_choice = { type: universal.tool_choice as any }
-    } else if (typeof universal.tool_choice === "object" && "name" in universal.tool_choice) {
-      result.tool_choice = { type: "tool", name: universal.tool_choice.name } as any
-    }
+  if (universal.tool_choice !== undefined) {
+    result.tool_choice = universalToolChoiceToAnthropic(universal.tool_choice)
   }
 
-  // Add provider-specific params
-  if (universal.provider_params?.stop_sequences) {
-    result.stop_sequences = universal.provider_params.stop_sequences
+  // Add stop sequences (universal or provider-specific params)
+  const stopSequences = getUniversalStopSequences(universal)
+  if (stopSequences) {
+    result.stop_sequences = stopSequences
   }
 
   return result
